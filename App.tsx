@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef, useMemo, useCallback } from 'react';
-import { Search, Home, Compass, Play, Info, Plus, Shuffle, Globe, ChevronLeft } from 'lucide-react';
+import { Search, Home, Compass, Play, Plus, Shuffle, ChevronLeft, X, Filter } from 'lucide-react';
 import { fetchChannels } from './services/iptvService';
 import { CategoryGroup, Channel } from './types';
 import VideoPlayer from './components/VideoPlayer';
@@ -8,17 +8,23 @@ import BackgroundPlayer from './components/BackgroundPlayer';
 // Fallback image if video fails or while loading
 const HERO_FALLBACK = "https://picsum.photos/1920/1080?grayscale&blur=2";
 
-type ViewState = 'Home' | 'Search' | 'Discover' | 'Countries';
+type ViewState = 'Home' | 'Search' | 'Discover';
 
 const FlagIcon = ({ countryCode, className = "" }: { countryCode?: string, className?: string }) => {
   if (!countryCode) return null;
+  
+  // Fix for UK code which is often 'UK' in IPTV lists but 'GB' in ISO/FlagCDN
+  let code = countryCode.toLowerCase();
+  if (code === 'uk') code = 'gb';
+
   // Use flagcdn for nice looking flags
   return (
     <img 
-      src={`https://flagcdn.com/w80/${countryCode.toLowerCase()}.png`} 
+      src={`https://flagcdn.com/w80/${code}.png`} 
       alt={countryCode}
       className={`rounded-sm object-cover shadow-sm ${className}`}
       onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
+      loading="lazy"
     />
   );
 };
@@ -29,8 +35,12 @@ const App: React.FC = () => {
   const [activeChannel, setActiveChannel] = useState<Channel | null>(null);
   const [featuredChannel, setFeaturedChannel] = useState<Channel | null>(null);
   const [currentView, setCurrentView] = useState<ViewState>('Home');
-  const [activeCountry, setActiveCountry] = useState<string | null>(null);
+  
+  // Search & Filter State
   const [searchQuery, setSearchQuery] = useState('');
+  const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<string | null>(null);
+  const [selectedCountryFilter, setSelectedCountryFilter] = useState<string | null>(null);
+
   const [isSidebarHovered, setIsSidebarHovered] = useState(false);
   
   // Ref for horizontal scrolling of rows
@@ -52,13 +62,13 @@ const App: React.FC = () => {
       setLoading(false);
       
       // Pick a random featured channel from Movies or Sports for the Hero
-      const priorityCats = ['Movies', 'Sports', 'Documentary'];
+      const priorityCats = ['Movies', 'Sports', 'Documentary', 'Entertainment'];
       let found = null;
       for (const catName of priorityCats) {
-        const cat = data.find(c => c.name === catName);
+        const cat = data.find(c => c.name.toLowerCase().includes(catName.toLowerCase()));
         if (cat && cat.channels.length > 0) {
           // Pick random
-          const randomIndex = Math.floor(Math.random() * Math.min(cat.channels.length, 5));
+          const randomIndex = Math.floor(Math.random() * Math.min(cat.channels.length, 20));
           found = cat.channels[randomIndex];
           break;
         }
@@ -71,13 +81,6 @@ const App: React.FC = () => {
     loadData();
   }, []);
 
-  // Reset active country when view changes
-  useEffect(() => {
-    if (currentView !== 'Countries') {
-      setActiveCountry(null);
-    }
-  }, [currentView]);
-
   const handleShuffle = () => {
     const randomCh = getRandomChannel();
     if (randomCh) {
@@ -88,7 +91,10 @@ const App: React.FC = () => {
   const rotateFeaturedChannel = () => {
     // Called when background player fails (likely geo-blocked or offline)
     // We pick another random channel to replace it
-    console.log("Rotating featured channel due to error...");
+    // Debounce this slightly or check if we have categories
+    if (categories.length === 0) return;
+    
+    // console.log("Rotating featured channel due to error...");
     const nextChannel = getRandomChannel();
     if (nextChannel && nextChannel.id !== featuredChannel?.id) {
         setFeaturedChannel(nextChannel);
@@ -97,17 +103,36 @@ const App: React.FC = () => {
 
   // Filter logic for Search
   const searchResults = useMemo(() => {
-    if (!searchQuery.trim()) return [];
+    const hasQuery = searchQuery.trim().length > 0;
+    const hasCatFilter = !!selectedCategoryFilter;
+    const hasCountryFilter = !!selectedCountryFilter;
+
+    // Return empty if no search criteria is active
+    if (!hasQuery && !hasCatFilter && !hasCountryFilter) return [];
+
     const results: Channel[] = [];
-    categories.forEach(cat => {
-      cat.channels.forEach(ch => {
-        if (ch.name.toLowerCase().includes(searchQuery.toLowerCase())) {
-          results.push(ch);
+    const lowerQuery = searchQuery.toLowerCase();
+    
+    let count = 0;
+    // Iterate through all categories
+    for (const cat of categories) {
+        // 1. Category Filter Check (Broad level)
+        if (hasCatFilter && cat.name !== selectedCategoryFilter) continue;
+
+        for (const ch of cat.channels) {
+            // 2. Country Filter Check
+            if (hasCountryFilter && ch.country !== selectedCountryFilter) continue;
+
+            // 3. Text Search Check
+            if (hasQuery && !ch.name.toLowerCase().includes(lowerQuery)) continue;
+
+            results.push(ch);
+            count++;
         }
-      });
-    });
+        if (count > 500) break; // Limit search results for performance
+    }
     return results;
-  }, [searchQuery, categories]);
+  }, [searchQuery, categories, selectedCategoryFilter, selectedCountryFilter]);
 
   // Derived countries list
   const allCountries = useMemo(() => {
@@ -124,14 +149,10 @@ const App: React.FC = () => {
         .map(([code, count]) => ({ code, count }));
   }, [categories]);
 
-  // Country Name Helper
-  const getCountryName = (code: string) => {
-    try {
-        return new Intl.DisplayNames(['en'], { type: 'region' }).of(code);
-    } catch {
-        return code;
-    }
-  };
+  // Derived categories list for filter
+  const allCategoriesList = useMemo(() => {
+    return categories.map(c => c.name).sort();
+  }, [categories]);
 
   // View Components
   const renderHome = () => (
@@ -166,7 +187,7 @@ const App: React.FC = () => {
                  <span className="text-blue-100 font-bold tracking-[0.2em] text-sm uppercase shadow-black drop-shadow-md">Featured Live Stream</span>
               </div>
               
-              <h1 className="text-6xl md:text-8xl font-black leading-none tracking-tighter text-white drop-shadow-2xl">
+              <h1 className="text-6xl md:text-8xl font-black leading-none tracking-tighter text-white drop-shadow-2xl line-clamp-2">
                 {featuredChannel.name}
               </h1>
               
@@ -182,7 +203,7 @@ const App: React.FC = () => {
 
               <p className="text-lg text-white drop-shadow-md line-clamp-3 font-medium opacity-90 max-w-2xl text-shadow-sm">
                 Watch {featuredChannel.name} broadcasting live. 
-                Experience premium {featuredChannel.category.toLowerCase()} content from around the globe, streaming directly to your screen in real-time.
+                Experience premium {featuredChannel.category.toLowerCase()} content from around the globe.
               </p>
 
               <div className="flex items-center gap-4 pt-4">
@@ -193,10 +214,6 @@ const App: React.FC = () => {
                   <Play size={24} className="fill-current" />
                   <span>Play Now</span>
                 </button>
-                <button className="bg-gray-800/60 backdrop-blur-md text-white px-8 py-3 rounded hover:bg-gray-700/60 transition-all font-bold flex items-center gap-3 text-lg border border-white/10">
-                  <Info size={24} />
-                  <span>More Info</span>
-                </button>
               </div>
             </div>
           ) : null}
@@ -205,7 +222,7 @@ const App: React.FC = () => {
 
       {/* Rows */}
       <div className="relative -mt-32 z-20 pb-20 space-y-12 pl-12 md:pl-16 bg-gradient-to-b from-transparent to-[#141414] pt-20">
-        {categories.map((cat, catIndex) => (
+        {categories.slice(0, 20).map((cat, catIndex) => ( // Only render first 20 categories for perf
           <div key={cat.name} className="space-y-3 group/row">
             <h3 className="text-xl text-gray-100 font-semibold hover:text-blue-400 cursor-pointer transition-colors flex items-center gap-2 pl-2 border-l-4 border-transparent hover:border-blue-600">
               {cat.name} <span className="text-xs text-blue-500 opacity-0 group-hover/row:opacity-100 transition-opacity font-bold uppercase tracking-wide">View All</span>
@@ -215,7 +232,7 @@ const App: React.FC = () => {
               className="flex gap-4 overflow-x-auto overflow-y-hidden py-6 no-scrollbar scroll-smooth px-2"
               ref={el => rowRefs.current[catIndex] = el}
             >
-              {cat.channels.map((channel) => (
+              {cat.channels.slice(0, 30).map((channel) => ( // Limit to 30 channels per row for home view perf
                 <div 
                   key={channel.id}
                   onClick={() => setActiveChannel(channel)}
@@ -241,6 +258,7 @@ const App: React.FC = () => {
                            target.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(channel.name)}&background=random&color=fff&background=2563eb`;
                         }
                       }}
+                      loading="lazy"
                     />
                   </div>
                   
@@ -250,17 +268,12 @@ const App: React.FC = () => {
                       <div className="w-8 h-8 rounded-full bg-white flex items-center justify-center cursor-pointer hover:bg-blue-400 hover:text-white transition-colors">
                         <Play size={12} fill="currentColor" className="text-black group-hover:text-white ml-0.5" />
                       </div>
-                      <div className="w-8 h-8 rounded-full border-2 border-gray-400 flex items-center justify-center hover:border-white transition-colors">
-                        <Plus size={16} className="text-white" />
-                      </div>
                     </div>
                     
                     <div className="transform translate-y-4 group-hover/card:translate-y-0 transition-transform duration-300 delay-75">
-                      <h4 className="font-bold text-white text-base leading-tight drop-shadow-md">{channel.name}</h4>
+                      <h4 className="font-bold text-white text-base leading-tight drop-shadow-md truncate">{channel.name}</h4>
                       <div className="flex items-center gap-2 mt-1 text-[10px] font-bold text-gray-300">
                         <span className="text-green-400">Live</span>
-                        <span className="border border-gray-500 px-1 rounded-sm">HD</span>
-                        <span>{channel.category}</span>
                       </div>
                     </div>
                   </div>
@@ -269,6 +282,16 @@ const App: React.FC = () => {
             </div>
           </div>
         ))}
+        {categories.length > 20 && (
+            <div className="text-center pb-12">
+                <button 
+                  onClick={() => setCurrentView('Discover')}
+                  className="px-8 py-3 bg-gray-800 hover:bg-blue-600 rounded-full font-bold transition-colors"
+                >
+                    View All Categories
+                </button>
+            </div>
+        )}
       </div>
     </>
   );
@@ -276,7 +299,8 @@ const App: React.FC = () => {
   const renderSearch = () => (
     <div className="pt-24 px-12 md:px-16 min-h-screen">
       <div className="max-w-6xl mx-auto">
-        <div className="relative mb-12">
+        {/* Search Input */}
+        <div className="relative mb-8">
            <Search className="absolute left-6 top-1/2 transform -translate-y-1/2 text-gray-400 group-focus-within:text-blue-500 transition-colors" size={28} />
            <input 
              type="text" 
@@ -286,17 +310,77 @@ const App: React.FC = () => {
              value={searchQuery}
              onChange={(e) => setSearchQuery(e.target.value)}
            />
+           {searchQuery && (
+              <button 
+                onClick={() => setSearchQuery('')}
+                className="absolute right-6 top-1/2 transform -translate-y-1/2 text-gray-400 hover:text-white"
+              >
+                 <X size={24} />
+              </button>
+           )}
         </div>
 
-        {searchQuery && (
+        {/* Filters Section */}
+        <div className="mb-12 space-y-6">
+            <div className="flex items-center gap-2 text-gray-400 mb-2">
+                <Filter size={16} />
+                <span className="text-xs font-bold uppercase tracking-widest">Filters</span>
+            </div>
+
+            {/* Categories Chips */}
+            <div className="flex gap-3 overflow-x-auto no-scrollbar pb-2 mask-linear-fade">
+                <button 
+                    onClick={() => setSelectedCategoryFilter(null)}
+                    className={`px-5 py-2 rounded-full text-sm font-bold whitespace-nowrap transition-all border ${!selectedCategoryFilter ? 'bg-blue-600 text-white border-blue-500 shadow-[0_0_15px_rgba(37,99,235,0.4)]' : 'bg-[#1a1a1a] text-gray-400 border-white/10 hover:border-white/30 hover:text-white'}`}
+                >
+                    All Categories
+                </button>
+                {allCategoriesList.map(cat => (
+                    <button
+                    key={cat}
+                    onClick={() => setSelectedCategoryFilter(cat === selectedCategoryFilter ? null : cat)}
+                    className={`px-5 py-2 rounded-full text-sm font-bold whitespace-nowrap transition-all border ${cat === selectedCategoryFilter ? 'bg-blue-600 text-white border-blue-500 shadow-[0_0_15px_rgba(37,99,235,0.4)]' : 'bg-[#1a1a1a] text-gray-400 border-white/10 hover:border-white/30 hover:text-white'}`}
+                    >
+                    {cat}
+                    </button>
+                ))}
+            </div>
+
+            {/* Country Chips */}
+            <div className="flex gap-3 overflow-x-auto no-scrollbar pb-2">
+                <button 
+                    onClick={() => setSelectedCountryFilter(null)}
+                    className={`px-5 py-2 rounded-full text-sm font-bold whitespace-nowrap transition-all border ${!selectedCountryFilter ? 'bg-blue-600 text-white border-blue-500 shadow-[0_0_15px_rgba(37,99,235,0.4)]' : 'bg-[#1a1a1a] text-gray-400 border-white/10 hover:border-white/30 hover:text-white'}`}
+                >
+                    All Countries
+                </button>
+                {allCountries.map(({ code, count }) => (
+                    <button
+                    key={code}
+                    onClick={() => setSelectedCountryFilter(code === selectedCountryFilter ? null : code)}
+                    className={`flex items-center gap-2 px-5 py-2 rounded-full text-sm font-bold whitespace-nowrap transition-all border ${code === selectedCountryFilter ? 'bg-blue-600 text-white border-blue-500 shadow-[0_0_15px_rgba(37,99,235,0.4)]' : 'bg-[#1a1a1a] text-gray-400 border-white/10 hover:border-white/30 hover:text-white'}`}
+                    >
+                    <FlagIcon countryCode={code} className="w-4" />
+                    <span>{code}</span>
+                    <span className="text-[10px] opacity-60 ml-1">({count})</span>
+                    </button>
+                ))}
+            </div>
+        </div>
+
+        {/* Results Header */}
+        {(searchQuery || selectedCategoryFilter || selectedCountryFilter) && (
           <div className="mb-6 text-gray-400 flex items-center gap-2">
             <span className="w-2 h-2 bg-blue-500 rounded-full"></span>
-            Found {searchResults.length} results for "{searchQuery}"
+            {searchResults.length === 0 ? "No channels found" : `Found ${searchResults.length} channels`}
+            {selectedCategoryFilter && <span className="text-white">in <span className="font-bold text-blue-400">{selectedCategoryFilter}</span></span>}
+            {selectedCountryFilter && <span className="text-white">from <span className="font-bold text-blue-400">{selectedCountryFilter}</span></span>}
+            {searchQuery && <span className="text-white">matching "<span className="font-bold text-white">{searchQuery}</span>"</span>}
           </div>
         )}
 
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-6">
-          {(searchQuery ? searchResults : []).map(channel => (
+          {searchResults.map(channel => (
              <div 
                key={channel.id}
                onClick={() => setActiveChannel(channel)}
@@ -319,36 +403,15 @@ const App: React.FC = () => {
                          target.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(channel.name)}&background=random&color=fff&background=2563eb`;
                       }
                     }}
+                    loading="lazy"
                   />
                 </div>
                 
                 <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-blue-900/90 to-transparent p-4 translate-y-full group-hover:translate-y-0 transition-transform duration-300 flex items-end justify-center">
-                  <span className="text-white text-sm font-bold tracking-wide drop-shadow-md">{channel.name}</span>
+                  <span className="text-white text-sm font-bold tracking-wide drop-shadow-md truncate w-full text-center px-2">{channel.name}</span>
                 </div>
              </div>
           ))}
-          {searchQuery && searchResults.length === 0 && (
-             <div className="col-span-full text-center text-gray-500 py-12 flex flex-col items-center">
-               <div className="text-6xl mb-4">😕</div>
-               <p className="text-xl">No channels found matching "{searchQuery}".</p>
-             </div>
-          )}
-          {!searchQuery && (
-            <div className="col-span-full animate-fade-in">
-              <h2 className="text-2xl font-bold mb-6 text-gray-200">Explore by Tag</h2>
-              <div className="flex flex-wrap gap-4">
-                 {['News', 'Sports', 'Movies', 'Music', 'Kids', 'Documentary', 'Comedy'].map(term => (
-                   <button 
-                     key={term}
-                     onClick={() => setSearchQuery(term)}
-                     className="px-8 py-3 bg-[#252525] hover:bg-blue-600 hover:text-white rounded-md text-gray-300 transition-all duration-300 font-medium"
-                   >
-                     {term}
-                   </button>
-                 ))}
-              </div>
-            </div>
-          )}
         </div>
       </div>
     </div>
@@ -365,7 +428,8 @@ const App: React.FC = () => {
             key={cat.name} 
             className="h-48 bg-[#1a1a1a] rounded-xl p-6 hover:-translate-y-2 hover:shadow-[0_20px_40px_-15px_rgba(37,99,235,0.3)] transition-all duration-300 cursor-pointer border border-white/5 hover:border-blue-500/40 relative overflow-hidden group"
             onClick={() => {
-              setSearchQuery(cat.name);
+              setSearchQuery('');
+              setSelectedCategoryFilter(cat.name);
               setCurrentView('Search');
             }}
           >
@@ -374,7 +438,7 @@ const App: React.FC = () => {
             
             <div className="relative z-10 h-full flex flex-col justify-between">
               <div>
-                <h2 className="text-3xl font-bold text-white mb-2 group-hover:text-blue-400 transition-colors">{cat.name}</h2>
+                <h2 className="text-3xl font-bold text-white mb-2 group-hover:text-blue-400 transition-colors truncate">{cat.name}</h2>
                 <div className="flex items-center gap-2">
                    <div className="h-1 w-8 bg-blue-600 rounded-full" />
                    <p className="text-gray-400 text-sm font-medium">{cat.channels.length} Live Channels</p>
@@ -395,82 +459,6 @@ const App: React.FC = () => {
       </div>
     </div>
   );
-
-  const renderCountries = () => {
-    if (activeCountry) {
-        // Show channels for specific country
-        const countryChannels = categories
-            .flatMap(c => c.channels)
-            .filter(c => c.country === activeCountry);
-
-        return (
-            <div className="pt-24 px-12 md:px-16 min-h-screen">
-                <div className="flex items-center gap-4 mb-8">
-                    <button 
-                        onClick={() => setActiveCountry(null)}
-                        className="p-3 bg-gray-800 rounded-full hover:bg-white hover:text-black transition-colors"
-                    >
-                        <ChevronLeft size={24} />
-                    </button>
-                    <div className="flex items-center gap-4">
-                        <FlagIcon countryCode={activeCountry} className="h-8 shadow-md" />
-                        <h1 className="text-4xl font-bold">{getCountryName(activeCountry)}</h1>
-                    </div>
-                </div>
-                
-                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-6">
-                    {countryChannels.map(channel => (
-                        <div 
-                            key={channel.id}
-                            onClick={() => setActiveChannel(channel)}
-                            className="bg-[#181818] aspect-video rounded-md hover:scale-105 transition-all duration-300 cursor-pointer relative group overflow-hidden border border-white/5 hover:border-blue-500/30 hover:shadow-2xl hover:z-10"
-                        >
-                             <div className="absolute inset-0 flex items-center justify-center p-6">
-                                <img 
-                                    src={channel.logo || `https://ui-avatars.com/api/?name=${encodeURIComponent(channel.name)}&background=random&color=fff&background=2563eb`}
-                                    alt={channel.name}
-                                    className="max-w-full max-h-full object-contain opacity-70 group-hover:opacity-100 transition-opacity"
-                                    onError={(e) => {
-                                        const target = e.target as HTMLImageElement;
-                                        if (!target.src.includes('ui-avatars.com')) {
-                                           target.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(channel.name)}&background=random&color=fff&background=2563eb`;
-                                        }
-                                    }}
-                                />
-                            </div>
-                            <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-blue-900/90 to-transparent p-4 translate-y-full group-hover:translate-y-0 transition-transform duration-300 flex items-end justify-center">
-                                <span className="text-white text-sm font-bold tracking-wide drop-shadow-md">{channel.name}</span>
-                            </div>
-                        </div>
-                    ))}
-                </div>
-            </div>
-        )
-    }
-
-    return (
-        <div className="pt-24 px-12 md:px-16 min-h-screen">
-            <h1 className="text-5xl font-black mb-12 bg-clip-text text-transparent bg-gradient-to-r from-blue-400 to-white">
-                Browse by Country
-            </h1>
-            <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-6">
-                {allCountries.map(({ code, count }) => (
-                    <div 
-                        key={code}
-                        onClick={() => setActiveCountry(code)}
-                        className="bg-[#1a1a1a] p-6 rounded-xl hover:bg-gray-800 transition-all cursor-pointer border border-white/5 hover:border-blue-500/50 group flex flex-col items-center gap-4 hover:-translate-y-1"
-                    >
-                        <FlagIcon countryCode={code} className="h-12 w-auto shadow-lg scale-110 group-hover:scale-125 transition-transform" />
-                        <div className="text-center">
-                            <h3 className="font-bold text-lg text-gray-200 group-hover:text-white truncate max-w-[150px]">{getCountryName(code)}</h3>
-                            <span className="text-xs text-gray-500 font-medium bg-black/30 px-2 py-1 rounded-full border border-white/5">{count} Channels</span>
-                        </div>
-                    </div>
-                ))}
-            </div>
-        </div>
-    );
-  }
 
   // Sidebar Nav Item Helper
   const NavIcon = ({ icon: Icon, name, view }: { icon: any, name: string, view: ViewState }) => (
@@ -525,7 +513,6 @@ const App: React.FC = () => {
           <NavIcon icon={Search} name="Search" view="Search" />
           <NavIcon icon={Home} name="Home" view="Home" />
           <NavIcon icon={Compass} name="Discover" view="Discover" />
-          <NavIcon icon={Globe} name="Countries" view="Countries" />
           
           <div className="my-2 border-t border-white/5 mx-4" />
           
@@ -538,7 +525,6 @@ const App: React.FC = () => {
         {currentView === 'Home' && renderHome()}
         {currentView === 'Search' && renderSearch()}
         {currentView === 'Discover' && renderDiscover()}
-        {currentView === 'Countries' && renderCountries()}
       </main>
 
       {/* Global Video Player Overlay */}
