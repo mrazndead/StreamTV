@@ -1,0 +1,5 @@
+{
+  "name": "Stream Free IP",
+  "description": "A sleek, TV-optimized interface for streaming public IPTV channels using the iptv-org directory. Features a horizontal discovery layout and instant playback.",
+  "requestFramePermissions": []
+}
